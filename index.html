@@ -1,0 +1,696 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>连连看</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #0d1117;
+    display: flex; justify-content: center; align-items: center;
+    min-height: 100vh; font-family: "Segoe UI", system-ui, sans-serif;
+    user-select: none; -webkit-user-select: none;
+  }
+  .game-wrapper {
+    display: flex; flex-direction: column; align-items: center; gap: 14px;
+  }
+  .top-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    width: 520px;
+    background: #161b22; border: 1px solid #30363d; border-radius: 8px;
+    padding: 10px 20px;
+  }
+  .stat {
+    display: flex; flex-direction: column; align-items: center;
+  }
+  .stat-label {
+    font-size: 11px; color: #8b949e; text-transform: uppercase; letter-spacing: 1px;
+  }
+  .stat-value {
+    font-size: 24px; font-weight: 700; color: #c9d1d9; font-variant-numeric: tabular-nums;
+  }
+  .combo-badge {
+    background: #da3633; color: #fff; font-size: 18px; font-weight: 700;
+    padding: 4px 12px; border-radius: 20px;
+    opacity: 0; transform: scale(0.8); transition: opacity 0.15s, transform 0.15s;
+  }
+  .combo-badge.active {
+    opacity: 1; transform: scale(1);
+    animation: comboPulse 0.6s ease-in-out;
+  }
+  @keyframes comboPulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(218,54,51,0.6); }
+    50% { box-shadow: 0 0 16px 4px rgba(218,54,51,0.4); }
+  }
+  .canvas-container { position: relative; }
+  canvas {
+    border: 2px solid #30363d; border-radius: 8px;
+    background: #0d1117;
+    display: block;
+    cursor: pointer;
+  }
+  .bottom-bar { display: flex; gap: 10px; }
+  .bottom-bar button {
+    background: #21262d; color: #c9d1d9; border: 1px solid #30363d;
+    padding: 8px 18px; border-radius: 6px; font-size: 14px; cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+    display: flex; align-items: center; gap: 6px;
+  }
+  .bottom-bar button:hover:not(:disabled) {
+    background: #30363d; border-color: #484f58;
+  }
+  .bottom-bar button:disabled { opacity: 0.4; cursor: not-allowed; }
+  .bottom-bar button.primary { background: #238636; border-color: #2ea043; }
+  .bottom-bar button.primary:hover { background: #2ea043; }
+  .overlay {
+    position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+    display: flex; justify-content: center; align-items: center;
+    background: rgba(13,17,23,0.85); border-radius: 8px;
+    pointer-events: none; opacity: 0; transition: opacity 0.3s;
+  }
+  .overlay.active { opacity: 1; pointer-events: all; }
+  .overlay-card {
+    background: #161b22; border: 1px solid #30363d; border-radius: 10px;
+    padding: 28px 36px; text-align: center;
+  }
+  .overlay-title { font-size: 28px; font-weight: 700; margin-bottom: 10px; }
+  .overlay-title.win { color: #3fb950; }
+  .overlay-title.lose { color: #f85149; }
+  .overlay-stats { color: #8b949e; font-size: 14px; margin-bottom: 18px; line-height: 1.8; }
+  .overlay-card button {
+    background: #238636; color: #fff; border: 1px solid #2ea043;
+    padding: 10px 28px; border-radius: 6px; font-size: 16px; cursor: pointer;
+    transition: background 0.15s;
+  }
+  .overlay-card button:hover { background: #2ea043; }
+</style>
+</head>
+<body>
+<div class="game-wrapper">
+  <div class="top-bar">
+    <div class="stat">
+      <span class="stat-label">Time</span>
+      <span class="stat-value" id="timer">00:00</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">Score</span>
+      <span class="stat-value" id="score">0</span>
+    </div>
+    <div class="combo-badge" id="combo-badge">x1</div>
+  </div>
+  <div class="canvas-container">
+    <canvas id="game"></canvas>
+    <div class="overlay" id="overlay">
+      <div class="overlay-card">
+        <div class="overlay-title" id="overlay-title"></div>
+        <div class="overlay-stats" id="overlay-stats"></div>
+        <button id="restart-btn">Play Again</button>
+      </div>
+    </div>
+  </div>
+  <div class="bottom-bar">
+    <button id="hint-btn" title="Highlight a valid pair">💡 Hint <span id="hints-left">3</span></button>
+    <button id="shuffle-btn" title="Shuffle remaining tiles">🔀 Shuffle</button>
+    <button class="primary" id="new-game-btn">🔄 New Game</button>
+  </div>
+</div>
+
+<script>
+// ─── Constants ───────────────────────────────────
+const COLS = 10, ROWS = 8, CELL = 52;
+const BORDER = 1;
+const TOTAL_COLS = COLS + 2 * BORDER;
+const TOTAL_ROWS = ROWS + 2 * BORDER;
+const W = COLS * CELL, H = ROWS * CELL;
+
+const EMOJIS = [
+  '\uD83C\uDF4E','\uD83C\uDF4A','\uD83C\uDF4B','\uD83C\uDF47','\uD83C\uDF53','\uD83C\uDF52','\uD83E\uDD5D','\uD83C\uDF51','\uD83E\uDD6D','\uD83C\uDF4D',
+  '\uD83D\uDC36','\uD83D\uDC31','\uD83D\uDC2D','\uD83D\uDC39','\uD83D\uDC30','\uD83E\uDD8A','\uD83D\uDC3B','\uD83D\uDC3C','\uD83D\uDC28','\uD83D\uDC2F'
+];
+const PAIRS_PER_TYPE = 4;
+const MATCH_SCORE = 100;
+const COMBO_WINDOW = 3000;
+const MAX_HINTS = 3;
+const HINT_DURATION = 1500;
+const ANIM_DURATION = 350;
+const SHUFFLE_COOLDOWN = 3000;
+
+// ─── DOM refs ────────────────────────────────────
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+canvas.width = W; canvas.height = H;
+
+const timerEl = document.getElementById('timer');
+const scoreEl = document.getElementById('score');
+const comboBadge = document.getElementById('combo-badge');
+const overlay = document.getElementById('overlay');
+const overlayTitle = document.getElementById('overlay-title');
+const overlayStats = document.getElementById('overlay-stats');
+const restartBtn = document.getElementById('restart-btn');
+const hintBtn = document.getElementById('hint-btn');
+const hintsLeftEl = document.getElementById('hints-left');
+const shuffleBtn = document.getElementById('shuffle-btn');
+const newGameBtn = document.getElementById('new-game-btn');
+
+// ─── State ───────────────────────────────────────
+let tiles;
+let selected = null;
+let score, combo, hintsLeft;
+let timerStart = 0, timerInterval = null;
+let gameOver = false, won = false;
+let lastMatchTime = 0;
+let hintPair = null, hintTimeout = null;
+let shuffleTimer = null;
+let animation = null; // { path, startTime, pair }
+
+// ─── Grid helpers ────────────────────────────────
+function isRowClear(row, c1, c2) {
+  const a = Math.min(c1, c2), b = Math.max(c1, c2);
+  for (let c = a + 1; c < b; c++)
+    if (tiles[row][c] !== 0) return false;
+  return true;
+}
+
+function isColClear(col, r1, r2) {
+  const a = Math.min(r1, r2), b = Math.max(r1, r2);
+  for (let r = a + 1; r < b; r++)
+    if (tiles[r][col] !== 0) return false;
+  return true;
+}
+
+// ─── Pathfinding ─────────────────────────────────
+function canConnect(r1, c1, r2, c2) {
+  if (tiles[r1][c1] !== tiles[r2][c2] || tiles[r1][c1] === 0) return null;
+  if (r1 === r2 && c1 === c2) return null;
+
+  // 0-turn: same row
+  if (r1 === r2 && isRowClear(r1, c1, c2))
+    return [{ r: r1, c: c1 }, { r: r2, c: c2 }];
+
+  // 0-turn: same column
+  if (c1 === c2 && isColClear(c1, r1, r2))
+    return [{ r: r1, c: c1 }, { r: r2, c: c2 }];
+
+  // 1-turn: corner at (r1, c2)
+  if (tiles[r1][c2] === 0 && isRowClear(r1, c1, c2) && isColClear(c2, r1, r2))
+    return [{ r: r1, c: c1 }, { r: r1, c: c2 }, { r: r2, c: c2 }];
+
+  // 1-turn: corner at (r2, c1)
+  if (tiles[r2][c1] === 0 && isColClear(c1, r1, r2) && isRowClear(r2, c1, c2))
+    return [{ r: r1, c: c1 }, { r: r2, c: c1 }, { r: r2, c: c2 }];
+
+  // 2-turns: horizontal bridge
+  for (let r = 0; r < TOTAL_ROWS; r++) {
+    if (r === r1 || r === r2) continue;
+    if (tiles[r][c1] !== 0 || tiles[r][c2] !== 0) continue;
+    if (isColClear(c1, r1, r) && isRowClear(r, c1, c2) && isColClear(c2, r, r2))
+      return [{ r: r1, c: c1 }, { r: r, c: c1 }, { r: r, c: c2 }, { r: r2, c: c2 }];
+  }
+
+  // 2-turns: vertical bridge
+  for (let c = 0; c < TOTAL_COLS; c++) {
+    if (c === c1 || c === c2) continue;
+    if (tiles[r1][c] !== 0 || tiles[r2][c] !== 0) continue;
+    if (isRowClear(r1, c1, c) && isColClear(c, r1, r2) && isRowClear(r2, c, c2))
+      return [{ r: r1, c: c1 }, { r: r1, c: c }, { r: r2, c: c }, { r: r2, c: c2 }];
+  }
+
+  return null;
+}
+
+// ─── Board queries ───────────────────────────────
+function countTiles() {
+  let n = 0;
+  for (let r = 0; r < TOTAL_ROWS; r++)
+    for (let c = 0; c < TOTAL_COLS; c++)
+      if (tiles[r][c] !== 0) n++;
+  return n;
+}
+
+function groupByType() {
+  const g = {};
+  for (let r = 0; r < TOTAL_ROWS; r++)
+    for (let c = 0; c < TOTAL_COLS; c++)
+      if (tiles[r][c] !== 0) {
+        const t = tiles[r][c];
+        if (!g[t]) g[t] = [];
+        g[t].push({ r, c });
+      }
+  return g;
+}
+
+function hasValidMoves() {
+  const groups = groupByType();
+  for (const t in groups) {
+    const pos = groups[t];
+    for (let i = 0; i < pos.length; i++)
+      for (let j = i + 1; j < pos.length; j++)
+        if (canConnect(pos[i].r, pos[i].c, pos[j].r, pos[j].c))
+          return true;
+  }
+  return false;
+}
+
+function findValidPair() {
+  const groups = groupByType();
+  for (const t in groups) {
+    const pos = groups[t];
+    for (let i = 0; i < pos.length; i++)
+      for (let j = i + 1; j < pos.length; j++)
+        if (canConnect(pos[i].r, pos[i].c, pos[j].r, pos[j].c))
+          return { a: pos[i], b: pos[j] };
+  }
+  return null;
+}
+
+// ─── Shuffle ─────────────────────────────────────
+function shuffleRemaining(maxAttempts) {
+  maxAttempts = maxAttempts || 10;
+  const vals = [];
+  for (let r = 1; r <= ROWS; r++)
+    for (let c = 1; c <= COLS; c++)
+      if (tiles[r][c] !== 0)
+        vals.push(tiles[r][c]);
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    for (let i = vals.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [vals[i], vals[j]] = [vals[j], vals[i]];
+    }
+    let idx = 0;
+    for (let r = 1; r <= ROWS; r++)
+      for (let c = 1; c <= COLS; c++)
+        tiles[r][c] = idx < vals.length ? vals[idx++] : 0;
+
+    if (hasValidMoves()) return true;
+  }
+  return false;
+}
+
+function doShuffle() {
+  if (shuffleTimer || animation || gameOver) return;
+  if (countTiles() < 4) return;
+
+  if (!shuffleRemaining()) {
+    endGame(false);
+    return;
+  }
+  selected = null;
+  clearHint();
+  shuffleTimer = setTimeout(function () { shuffleTimer = null; }, SHUFFLE_COOLDOWN);
+}
+
+// ─── Hint ────────────────────────────────────────
+function clearHint() {
+  hintPair = null;
+  if (hintTimeout) { clearTimeout(hintTimeout); hintTimeout = null; }
+}
+
+function doHint() {
+  if (animation || gameOver || hintsLeft <= 0 || hintPair) return;
+
+  var pair = findValidPair();
+  if (!pair) return;
+
+  hintPair = pair;
+  hintsLeft--;
+  hintTimeout = setTimeout(function () {
+    hintPair = null;
+    hintTimeout = null;
+  }, HINT_DURATION);
+}
+
+// ─── Timer ───────────────────────────────────────
+function startTimer() {
+  if (timerInterval) return;
+  timerStart = performance.now();
+  timerInterval = setInterval(updateTimerDisplay, 200);
+}
+
+function updateTimerDisplay() {
+  var e = Math.floor((performance.now() - timerStart) / 1000);
+  var m = String(Math.floor(e / 60)).padStart(2, '0');
+  var s = String(e % 60).padStart(2, '0');
+  timerEl.textContent = m + ':' + s;
+}
+
+function stopTimer() {
+  if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
+}
+
+function getElapsed() {
+  return timerStart ? Math.floor((performance.now() - timerStart) / 1000) : 0;
+}
+
+// ─── Score & combo ───────────────────────────────
+function updateComboBadge() {
+  if (combo > 1) {
+    comboBadge.textContent = 'x' + combo;
+    comboBadge.classList.remove('active');
+    void comboBadge.offsetWidth;
+    comboBadge.classList.add('active');
+  } else {
+    comboBadge.classList.remove('active');
+  }
+}
+
+function checkComboTimeout() {
+  if (combo > 1 && Date.now() - lastMatchTime >= COMBO_WINDOW) {
+    combo = 1;
+    updateComboBadge();
+  }
+}
+
+function addScore() {
+  score += MATCH_SCORE * combo;
+  scoreEl.textContent = score;
+}
+
+// ─── Game end ────────────────────────────────────
+function endGame(w) {
+  won = w;
+  gameOver = true;
+  stopTimer();
+  clearHint();
+  animation = null;
+  selected = null;
+  if (shuffleTimer) { clearTimeout(shuffleTimer); shuffleTimer = null; }
+
+  var e = getElapsed();
+  var m = String(Math.floor(e / 60)).padStart(2, '0');
+  var s = String(e % 60).padStart(2, '0');
+
+  overlayTitle.textContent = w ? '\uD83C\uDF89 You Win!' : '\uD83D\uDE1E No Moves Left';
+  overlayTitle.className = 'overlay-title ' + (w ? 'win' : 'lose');
+  overlayStats.innerHTML = 'Score: ' + score + '<br>Time: ' + m + ':' + s;
+  overlay.classList.add('active');
+}
+
+// ─── Match ───────────────────────────────────────
+function finishMatch(pair) {
+  tiles[pair[0].r][pair[0].c] = 0;
+  tiles[pair[1].r][pair[1].c] = 0;
+
+  startTimer();
+
+  var now = Date.now();
+  if (lastMatchTime && now - lastMatchTime < COMBO_WINDOW) {
+    combo++;
+  } else {
+    combo = 1;
+  }
+  lastMatchTime = now;
+  updateComboBadge();
+  addScore();
+
+  if (countTiles() === 0) {
+    endGame(true);
+    return;
+  }
+
+  if (!hasValidMoves()) {
+    if (!shuffleRemaining()) {
+      endGame(false);
+    }
+  }
+}
+
+function tryMatch(r, c) {
+  if (!selected) {
+    selected = { r: r, c: c };
+    return;
+  }
+
+  if (selected.r === r && selected.c === c) {
+    selected = null;
+    return;
+  }
+
+  var path = canConnect(selected.r, selected.c, r, c);
+  if (!path) {
+    if (tiles[selected.r][selected.c] !== tiles[r][c]) {
+      selected = { r: r, c: c };
+    } else {
+      selected = null;
+    }
+    return;
+  }
+
+  var pair = [{ r: selected.r, c: selected.c }, { r: r, c: c }];
+  selected = null;
+  clearHint();
+
+  animation = { path: path, startTime: performance.now(), pair: pair };
+}
+
+// ─── Drawing ─────────────────────────────────────
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function drawTile(r, c, alpha) {
+  var t = tiles[r][c];
+  if (t === 0) return;
+  var x = (c - 1) * CELL, y = (r - 1) * CELL;
+  var pad = 3;
+
+  ctx.save();
+  if (alpha !== undefined) ctx.globalAlpha = alpha;
+
+  ctx.fillStyle = '#21262d';
+  roundRect(x + pad, y + pad, CELL - pad * 2, CELL - pad * 2, 7);
+  ctx.fill();
+
+  ctx.strokeStyle = '#30363d';
+  ctx.lineWidth = 1;
+  roundRect(x + pad, y + pad, CELL - pad * 2, CELL - pad * 2, 7);
+  ctx.stroke();
+
+  ctx.font = '30px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(EMOJIS[t - 1], x + CELL / 2, y + CELL / 2 + 1);
+
+  ctx.restore();
+}
+
+function drawHighlight(r, c, color, glow, width) {
+  var x = (c - 1) * CELL, y = (r - 1) * CELL;
+  var pad = 1;
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width || 3;
+  ctx.shadowColor = color;
+  ctx.shadowBlur = glow;
+  roundRect(x + pad, y + pad, CELL - pad * 2, CELL - pad * 2, 8);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawPath(path) {
+  if (!path || path.length < 2) return;
+  ctx.save();
+  ctx.strokeStyle = '#79c0ff';
+  ctx.lineWidth = 4;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.shadowColor = '#79c0ff';
+  ctx.shadowBlur = 14;
+  ctx.beginPath();
+  ctx.moveTo((path[0].c - 1) * CELL + CELL / 2, (path[0].r - 1) * CELL + CELL / 2);
+  for (var i = 1; i < path.length; i++)
+    ctx.lineTo((path[i].c - 1) * CELL + CELL / 2, (path[i].r - 1) * CELL + CELL / 2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+// ─── Render ──────────────────────────────────────
+function render(now) {
+  ctx.clearRect(0, 0, W, H);
+
+  // Background grid dots
+  ctx.fillStyle = '#161b22';
+  for (var r = 0; r < ROWS; r++)
+    for (var c = 0; c < COLS; c++)
+      ctx.fillRect(c * CELL + CELL / 2 - 1, r * CELL + CELL / 2 - 1, 2, 2);
+
+  // Process animation
+  var finish = false;
+  var hidePair = null;
+  var animPath = null;
+
+  if (animation) {
+    var elapsed = now - animation.startTime;
+    animPath = animation.path;
+    if (elapsed >= ANIM_DURATION) {
+      finish = true;
+    }
+    if (elapsed > ANIM_DURATION * 0.5) {
+      hidePair = animation.pair;
+    }
+  }
+
+  // Draw all tiles
+  for (var rr = 1; rr <= ROWS; rr++)
+    for (var cc = 1; cc <= COLS; cc++) {
+      if (hidePair &&
+        ((rr === hidePair[0].r && cc === hidePair[0].c) ||
+         (rr === hidePair[1].r && cc === hidePair[1].c)))
+        continue;
+      if (tiles[rr][cc] === 0) continue;
+      drawTile(rr, cc);
+    }
+
+  // Hint highlight
+  if (hintPair) {
+    var phase = Math.sin(now / 200) * 0.35 + 0.65;
+    drawHighlight(hintPair.a.r, hintPair.a.c, 'rgba(210,168,255,' + phase.toFixed(2) + ')', 10);
+    drawHighlight(hintPair.b.r, hintPair.b.c, 'rgba(210,168,255,' + phase.toFixed(2) + ')', 10);
+  }
+
+  // Selected highlight
+  if (selected) {
+    drawHighlight(selected.r, selected.c, '#79c0ff', 10);
+  }
+
+  // Connection path
+  if (animPath) {
+    drawPath(animPath);
+  }
+
+  // Finish match at end of frame
+  if (finish) {
+    finishMatch(animation.pair);
+    animation = null;
+  }
+
+  // Combo decay check
+  checkComboTimeout();
+
+  // Button states
+  hintBtn.disabled = (hintsLeft <= 0 || !!hintPair || animation || gameOver);
+  hintsLeftEl.textContent = hintsLeft;
+  if (shuffleTimer) {
+    shuffleBtn.disabled = true;
+    shuffleBtn.textContent = '\uD83D\uDD00 Wait...';
+  } else {
+    shuffleBtn.disabled = gameOver;
+    shuffleBtn.textContent = '\uD83D\uDD00 Shuffle';
+  }
+}
+
+// ─── Init ────────────────────────────────────────
+function init() {
+  // Create empty grid with border
+  tiles = [];
+  for (var i = 0; i < TOTAL_ROWS; i++) {
+    tiles[i] = [];
+    for (var j = 0; j < TOTAL_COLS; j++) tiles[i][j] = 0;
+  }
+
+  // Generate tiles: 20 types, 4 each
+  var pool = [];
+  for (var t = 0; t < EMOJIS.length; t++)
+    for (var k = 0; k < PAIRS_PER_TYPE; k++)
+      pool.push(t + 1);
+
+  // Fisher-Yates shuffle
+  for (var i2 = pool.length - 1; i2 > 0; i2--) {
+    var j2 = Math.floor(Math.random() * (i2 + 1));
+    var tmp = pool[i2]; pool[i2] = pool[j2]; pool[j2] = tmp;
+  }
+
+  // Place on playable grid
+  var idx = 0;
+  for (var rr = 1; rr <= ROWS; rr++)
+    for (var cc = 1; cc <= COLS; cc++)
+      tiles[rr][cc] = pool[idx++];
+
+  selected = null;
+  score = 0;
+  combo = 1;
+  hintsLeft = MAX_HINTS;
+  gameOver = false;
+  won = false;
+  lastMatchTime = 0;
+  hintPair = null;
+  hintTimeout = null;
+  shuffleTimer = null;
+  animation = null;
+
+  scoreEl.textContent = '0';
+  timerEl.textContent = '00:00';
+  hintsLeftEl.textContent = MAX_HINTS;
+  comboBadge.classList.remove('active');
+  comboBadge.textContent = 'x1';
+  overlay.classList.remove('active');
+  hintBtn.disabled = false;
+  shuffleBtn.disabled = false;
+  shuffleBtn.textContent = '\uD83D\uDD00 Shuffle';
+
+  stopTimer();
+  timerStart = 0;
+  timerInterval = null;
+}
+
+// ─── Input ───────────────────────────────────────
+canvas.addEventListener('click', function (e) {
+  if (gameOver || animation) return;
+  var rect = canvas.getBoundingClientRect();
+  var mx = e.clientX - rect.left;
+  var my = e.clientY - rect.top;
+  var c = Math.floor(mx / CELL) + 1;
+  var r = Math.floor(my / CELL) + 1;
+  if (r < 1 || r > ROWS || c < 1 || c > COLS) return;
+  if (tiles[r][c] === 0) return;
+  tryMatch(r, c);
+});
+
+canvas.addEventListener('touchstart', function (e) {
+  e.preventDefault();
+  if (gameOver || animation) return;
+  var rect = canvas.getBoundingClientRect();
+  var t = e.touches[0];
+  var mx = t.clientX - rect.left;
+  var my = t.clientY - rect.top;
+  var c = Math.floor(mx / CELL) + 1;
+  var r = Math.floor(my / CELL) + 1;
+  if (r < 1 || r > ROWS || c < 1 || c > COLS) return;
+  if (tiles[r][c] === 0) return;
+  tryMatch(r, c);
+}, { passive: false });
+
+hintBtn.addEventListener('click', doHint);
+shuffleBtn.addEventListener('click', doShuffle);
+restartBtn.addEventListener('click', init);
+newGameBtn.addEventListener('click', init);
+
+document.addEventListener('keydown', function (e) {
+  if (e.key === 'h' || e.key === 'H') doHint();
+  if (e.key === 's' || e.key === 'S') doShuffle();
+  if (e.key === 'n' || e.key === 'N') init();
+  if (e.key === 'Escape') { selected = null; clearHint(); }
+});
+
+// ─── Main loop ───────────────────────────────────
+function gameLoop(now) {
+  render(now);
+  requestAnimationFrame(gameLoop);
+}
+
+init();
+requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
